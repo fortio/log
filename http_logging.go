@@ -152,7 +152,7 @@ func (rr *ResponseRecorder) Write(p []byte) (int, error) {
 	rr.ContentLength += int64(size)
 	if err != nil {
 		rr.StatusCode = http.StatusInternalServerError
-	} else if rr.StatusCode == 0 {
+	} else if !rr.hasFinalStatus() {
 		rr.StatusCode = http.StatusOK
 	}
 	return size, err
@@ -160,13 +160,25 @@ func (rr *ResponseRecorder) Write(p []byte) (int, error) {
 
 func (rr *ResponseRecorder) WriteHeader(code int) {
 	rr.w.WriteHeader(code)
-	rr.StatusCode = code
+	// net/http ignores additional WriteHeader calls once a final response
+	// has been sent. Informational responses other than 101 are not final.
+	if !rr.hasFinalStatus() {
+		rr.StatusCode = code
+	}
+}
+
+// A 1xx response other than 101 (protocol switch) does not commit the final status.
+func (rr *ResponseRecorder) hasFinalStatus() bool {
+	return rr.StatusCode >= 200 || rr.StatusCode == http.StatusSwitchingProtocols
 }
 
 // Flush implements http.Flusher interface.
 func (rr *ResponseRecorder) Flush() {
 	if f, ok := rr.w.(http.Flusher); ok {
 		f.Flush()
+		if !rr.hasFinalStatus() {
+			rr.StatusCode = http.StatusOK
+		}
 	}
 }
 
