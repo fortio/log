@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -262,5 +263,76 @@ func TestNewStdLogger(t *testing.T) {
 	expected := `{"level":"info","msg":"another test","src":"test src"}` + "\n"
 	if actual != expected {
 		t.Errorf("unexpected:\n%s\nvs:\n%s\n", actual, expected)
+	}
+}
+
+func TestResponseRecorderStatusAfterRepeatedWriteHeader(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		write func(*ResponseRecorder)
+	}{
+		{"explicit", func(rr *ResponseRecorder) {
+			rr.WriteHeader(http.StatusCreated)
+			rr.WriteHeader(http.StatusBadRequest)
+		}},
+		{"implicit", func(rr *ResponseRecorder) {
+			_, _ = rr.Write([]byte("hello"))
+			rr.WriteHeader(http.StatusBadRequest)
+		}},
+		{"flush", func(rr *ResponseRecorder) {
+			rr.Flush()
+			rr.WriteHeader(http.StatusBadRequest)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			rr := &ResponseRecorder{w: w}
+			tc.write(rr)
+			if rr.StatusCode != w.Code {
+				t.Errorf("recorded status %d, response status %d", rr.StatusCode, w.Code)
+			}
+		})
+	}
+}
+
+func TestResponseRecorderStatusAfterInformationalResponse(t *testing.T) {
+	t.Parallel()
+	rr := &ResponseRecorder{w: &NullHTTPWriter{}}
+	rr.WriteHeader(http.StatusEarlyHints)
+	rr.WriteHeader(http.StatusCreated)
+	rr.WriteHeader(http.StatusBadRequest)
+	if rr.StatusCode != http.StatusCreated {
+		t.Errorf("recorded status %d, want %d", rr.StatusCode, http.StatusCreated)
+	}
+}
+
+func TestResponseRecorderImplicitStatusAfterEarlyHints(t *testing.T) {
+	t.Parallel()
+	status := make(chan int, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rr := &ResponseRecorder{w: w}
+		rr.WriteHeader(http.StatusEarlyHints)
+		_, _ = rr.Write([]byte("hello"))
+		status <- rr.StatusCode
+	}))
+	defer server.Close()
+	resp, err := server.Client().Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := <-status; got != resp.StatusCode || got != http.StatusOK {
+		t.Errorf("recorded status %d, response status %d, want 200", got, resp.StatusCode)
+	}
+}
+
+func TestResponseRecorderSwitchingProtocolsIsFinal(t *testing.T) {
+	t.Parallel()
+	rr := &ResponseRecorder{w: &NullHTTPWriter{}}
+	rr.WriteHeader(http.StatusSwitchingProtocols)
+	rr.WriteHeader(http.StatusBadRequest)
+	if rr.StatusCode != http.StatusSwitchingProtocols {
+		t.Errorf("recorded status %d, want %d", rr.StatusCode, http.StatusSwitchingProtocols)
 	}
 }
